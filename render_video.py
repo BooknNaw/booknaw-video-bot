@@ -14,17 +14,36 @@ title = data.get("title", "Smart Travel Tips 2027")
 script_text = data.get("script", "Save money on your next flight with BooknNaw Deals! Visit booknawdeals.com today.")
 keywords = data.get("keywords", ["airplane flying clouds", "airport terminal", "traveler suitcase"])
 
+def fmt_srt_time(ticks):
+    ms = int(ticks / 10000)
+    hours = ms // 3600000
+    ms %= 3600000
+    minutes = ms // 60000
+    ms %= 60000
+    seconds = ms // 1000
+    millis = ms % 1000
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
+
 async def generate_voiceover():
     communicate = edge_tts.Communicate(script_text, "en-IN-NeerjaExpressiveNeural", rate="+5%")
-    submaker = edge_tts.SubMaker()
+    srt_entries = []
+    idx = 1
     with open("voice.mp3", "wb") as audio_file:
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 audio_file.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                submaker.feed(chunk)
+            elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
+                offset = chunk.get("offset", 0)
+                duration = chunk.get("duration", 5000000)
+                text = chunk.get("text", "").strip()
+                if text:
+                    start_str = fmt_srt_time(offset)
+                    end_str = fmt_srt_time(offset + duration)
+                    srt_entries.append(f"{idx}\n{start_str} --> {end_str}\n{text}\n")
+                    idx += 1
+
     with open("subtitles.srt", "w", encoding="utf-8") as srt_file:
-        srt_file.write(submaker.get_srt())
+        srt_file.write("\n".join(srt_entries))
 
 def download_pixabay_clips():
     clip_files = []
@@ -71,20 +90,30 @@ def build_final_video(clips):
             "-c", "copy", "bg_combined.mp4"
         ], check=True)
 
-    subtitle_style = (
-        "subtitles=subtitles.srt:force_style='"
-        "FontName=DejaVu Sans,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-        "BackColour=&H80000000,BorderStyle=3,Outline=2,Shadow=1,Alignment=2,MarginV=240'"
-    )
+    has_subs = os.path.exists("subtitles.srt") and os.path.getsize("subtitles.srt") > 10
 
-    subprocess.run([
-        "ffmpeg", "-y", "-i", "bg_combined.mp4", "-i", "voice.mp3",
-        "-vf", subtitle_style,
-        "-map", "0:v:0", "-map", "1:a:0",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "23",
-        "-c:a", "aac", "-b:a", "128k", "-shortest",
-        "booknaw_short.mp4"
-    ], check=True)
+    if has_subs:
+        subtitle_style = (
+            "subtitles=subtitles.srt:force_style='"
+            "FontName=DejaVu Sans,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+            "BackColour=&H80000000,BorderStyle=3,Outline=2,Shadow=1,Alignment=2,MarginV=240'"
+        )
+        subprocess.run([
+            "ffmpeg", "-y", "-i", "bg_combined.mp4", "-i", "voice.mp3",
+            "-vf", subtitle_style,
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "128k", "-shortest",
+            "booknaw_short.mp4"
+        ], check=True)
+    else:
+        subprocess.run([
+            "ffmpeg", "-y", "-i", "bg_combined.mp4", "-i", "voice.mp3",
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "23",
+            "-c:a", "aac", "-b:a", "128k", "-shortest",
+            "booknaw_short.mp4"
+        ], check=True)
 
 async def main():
     await generate_voiceover()
