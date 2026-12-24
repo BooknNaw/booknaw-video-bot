@@ -10,7 +10,7 @@ import edge_tts
 PAYLOAD_RAW = os.environ.get("VIDEO_PAYLOAD", "{}")
 data = json.loads(PAYLOAD_RAW)
 raw_title = data.get("title", "Smart Travel Hacks 2027").split("#")[0].strip()
-hook_headline = data.get("hook_headline", raw_title[:38]).upper()
+hook_headline = data.get("hook_headline", raw_title[:46]).upper()
 script_text = data.get("script", "Save money on your next flight with Book Now Deals! Visit booknawdeals.com today.")
 spoken_script = script_text.replace("BooknNaw", "Book Now").replace("booknawdeals.com", "Book Now Deals dot com")
 video_urls = data.get("video_urls", [])
@@ -67,7 +67,6 @@ async def generate_voiceover_and_cues():
                         e_t = round(offset_sec + (c_i + 1) * sub_dur, 2)
                         cues.append((s_t, e_t, phrase.upper()))
 
-    # Safety fallback: agar WordBoundary kam aaye to pure audio duration par barabar subtitles banayein
     if len(cues) < 3:
         total_dur = get_audio_duration("voice.mp3")
         clean_words = re.sub(r"\s+", " ", script_text).strip().split()
@@ -85,7 +84,13 @@ def download_clips_from_payload():
     for i, v_url in enumerate(video_urls[:4]):
         try:
             fname = f"clip_{i}.mp4"
-            req = urllib.request.Request(v_url, headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(
+                v_url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                    "Referer": "https://pixabay.com"
+                }
+            )
             with urllib.request.urlopen(req, timeout=25) as resp, open(fname, "wb") as out_f:
                 out_f.write(resp.read())
             if os.path.exists(fname) and os.path.getsize(fname) > 40000:
@@ -95,8 +100,8 @@ def download_clips_from_payload():
     return clip_files
 
 def find_logo_file():
-    for fname in os.listdir("."):
-        if fname.lower() in ("logo.png", "logo.jpg", "logo.jpeg", "logo.webp"):
+    for fname in sorted(os.listdir(".")):
+        if fname.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
             return fname
     return None
 
@@ -114,7 +119,7 @@ def escape_drawtext(txt):
         .replace(":", " ")
         .replace("'", "")
         .replace('"', "")
-        .replace("%", "")
+        .replace("%", "%%")
         .strip()
     )
 
@@ -124,7 +129,7 @@ def build_final_video(clips, cues):
         out_norm = f"norm_{i}.mp4"
         subprocess.run([
             "ffmpeg", "-y", "-i", c, "-t", "6.5",
-            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.12:contrast=1.10,fps=30",
+            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.06:contrast=1.08,fps=30",
             "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", out_norm
         ], check=True)
         norm_clips.append(out_norm)
@@ -146,40 +151,50 @@ def build_final_video(clips, cues):
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
     logo_file = find_logo_file()
 
-    # Clean 2-Line Teal Hook Banner
-    hook_lines = textwrap.wrap(escape_drawtext(hook_headline), width=22)[:2]
+    # Clean 2-Line Hook Text WITHOUT background box (clear background + crisp outline/shadow)
+    raw_words = hook_headline.split()
+    clean_hook_words = []
+    curr_len = 0
+    for w in raw_words:
+        if curr_len + len(w) + 1 <= 44:
+            clean_hook_words.append(w)
+            curr_len += len(w) + 1
+        else:
+            break
+    safe_hook_str = escape_drawtext(" ".join(clean_hook_words) if clean_hook_words else hook_headline[:40])
+    hook_lines = textwrap.wrap(safe_hook_str, width=24)[:2]
     hook_line_1 = hook_lines[0] if len(hook_lines) > 0 else "SMART TRAVEL HACKS"
     hook_line_2 = hook_lines[1] if len(hook_lines) > 1 else ""
 
     filters = []
     filters.append(
-        f"drawtext=fontfile={font_path}:text='{hook_line_1}':fontcolor=white:fontsize=38:"
-        "box=1:boxcolor=#0d9488@0.92:boxborderw=16:x=(w-text_w)/2:y=220"
+        f"drawtext=fontfile={font_path}:text='{hook_line_1}':fontcolor=white:fontsize=40:"
+        "borderw=3:bordercolor=black@0.85:shadowcolor=black@0.9:shadowx=3:shadowy=3:x=(w-text_w)/2:y=230"
     )
     if hook_line_2:
         filters.append(
-            f"drawtext=fontfile={font_path}:text='{hook_line_2}':fontcolor=white:fontsize=38:"
-            "box=1:boxcolor=#0d9488@0.92:boxborderw=16:x=(w-text_w)/2:y=292"
+            f"drawtext=fontfile={font_path}:text='{hook_line_2}':fontcolor=#5eead4:fontsize=40:"
+            "borderw=3:bordercolor=black@0.85:shadowcolor=black@0.9:shadowx=3:shadowy=3:x=(w-text_w)/2:y=290"
         )
 
-    # Clean Website Watermark & End CTA
+    # Clear background website text & end CTA (words only)
     filters.append(
         f"drawtext=fontfile={font_path}:text='booknawdeals.com':fontcolor=white@0.95:fontsize=28:"
-        "box=1:boxcolor=black@0.75:boxborderw=12:x=(w-text_w)/2:y=h-140"
+        "borderw=2:bordercolor=black@0.85:shadowcolor=black@0.9:shadowx=2:shadowy=2:x=(w-text_w)/2:y=h-140"
     )
     filters.append(
         f"drawtext=fontfile={font_path}:text='LINK IN BIO & PINNED COMMENT':fontcolor=yellow:fontsize=28:"
-        "box=1:boxcolor=black@0.82:boxborderw=12:x=(w-text_w)/2:y=h-230:enable='gte(t,20)'"
+        "borderw=2:bordercolor=black@0.90:shadowcolor=black@0.9:shadowx=2:shadowy=2:x=(w-text_w)/2:y=h-210:enable='gte(t,20)'"
     )
 
-    # Center Small Yellow Subtitles
+    # Clear background yellow subtitles in center (words only, no black box)
     for (s_t, e_t, phrase) in cues[:90]:
         safe_p = escape_drawtext(phrase)
         if not safe_p:
             continue
         filters.append(
-            f"drawtext=fontfile={font_path}:text='{safe_p}':fontcolor=yellow:fontsize=34:"
-            f"box=1:boxcolor=black@0.74:boxborderw=13:x=(w-text_w)/2:y=(h-text_h)/2+40:enable='between(t,{s_t},{e_t})'"
+            f"drawtext=fontfile={font_path}:text='{safe_p}':fontcolor=yellow:fontsize=36:"
+            f"borderw=3:bordercolor=black@0.90:shadowcolor=black@0.95:shadowx=3:shadowy=3:x=(w-text_w)/2:y=(h-text_h)/2+40:enable='between(t,{s_t},{e_t})'"
         )
 
     vf_all = ",".join(filters)
@@ -187,7 +202,7 @@ def build_final_video(clips, cues):
     if logo_file:
         subprocess.run([
             "ffmpeg", "-y", "-i", "bg_combined.mp4", "-i", logo_file,
-            "-filter_complex", f"[1:v]scale=140:-1[wm];[0:v][wm]overlay=45:65,{vf_all}[vout]",
+            "-filter_complex", f"[1:v]scale=135:-1[wm];[0:v][wm]overlay=45:65,{vf_all}[vout]",
             "-map", "[vout]", "-c:v", "libx264", "-preset", "fast", "-crf", "21", "branded_bg.mp4"
         ], check=True)
     else:
@@ -222,7 +237,7 @@ async def main():
     cues = await generate_voiceover_and_cues()
     clips = download_clips_from_payload()
     build_final_video(clips, cues)
-    print(f"Studio-Quality Video Ready! Logo={find_logo_file()}, Cues={len(cues)}, Clips={len(clips)}")
+    print(f"Clear-Background Pro Video Ready! Logo={find_logo_file()}, Cues={len(cues)}, Clips={len(clips)}")
 
 if __name__ == "__main__":
     asyncio.run(main())
