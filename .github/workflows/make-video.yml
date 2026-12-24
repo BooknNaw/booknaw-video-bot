@@ -1,0 +1,36 @@
+name: Auto Render Travel Short Video
+
+on:
+  repository_dispatch:
+    types: [render_short_video]
+  workflow_dispatch:
+
+jobs:
+  build-video:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg and Edge-TTS
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu
+          pip install edge-tts
+
+      - name: Render No-Watermark HD Video
+        env:
+          VIDEO_PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+        run: python render_video.py
+
+      - name: Upload Rendered Short Video Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: booknaw-short-video
+          path: booknaw_short.mp4
+          retention-days: 7
