@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import asyncio
 import subprocess
@@ -15,40 +16,69 @@ spoken_script = script_text.replace("BooknNaw", "Book Now").replace("booknawdeal
 video_urls = data.get("video_urls", [])
 blog_url = data.get("blog_url", "https://booknawdeals.com")
 
-def fmt_srt_time(ticks):
-    ms = int(ticks / 10000)
-    hours = ms // 3600000
-    ms %= 3600000
-    minutes = ms // 60000
-    ms %= 60000
-    seconds = ms // 1000
-    millis = ms % 1000
-    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
+def get_audio_duration(audio_path):
+    try:
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", audio_path],
+            capture_output=True, text=True, check=True
+        )
+        return float(res.stdout.strip())
+    except Exception:
+        return 30.0
 
-async def generate_voiceover():
-    communicate = edge_tts.Communicate(spoken_script, "en-IN-NeerjaExpressiveNeural", rate="+5%")
-    srt_entries = []
-    idx = 1
+async def generate_voiceover_and_cues():
+    natural_text = (
+        spoken_script
+        .replace(". ", "... ")
+        .replace("! ", "! ... ")
+        .replace("? ", "? ... ")
+        .replace("First,", "First — ")
+        .replace("Second,", "Second — ")
+        .replace("Third,", "Third — ")
+        .replace("Finally,", "And finally — ")
+    )
+    communicate = edge_tts.Communicate(
+        natural_text,
+        "en-US-AndrewMultilingualNeural",
+        rate="+0%",
+        pitch="-2Hz"
+    )
+    cues = []
     with open("voice.mp3", "wb") as audio_file:
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 audio_file.write(chunk["data"])
             elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
-                offset = chunk.get("offset", 0)
-                duration = chunk.get("duration", 5000000)
-                text = chunk.get("text", "").replace("Book Now", "BooknNaw").strip()
+                offset_sec = chunk.get("offset", 0) / 10000000.0
+                dur_sec = chunk.get("duration", 5000000) / 10000000.0
+                text = (
+                    chunk.get("text", "")
+                    .replace("Book Now", "BooknNaw")
+                    .replace("...", ".")
+                    .replace("—", "")
+                    .strip()
+                )
                 if text:
                     words = text.split()
                     chunks_of_words = [" ".join(words[i:i+4]) for i in range(0, len(words), 4)]
-                    sub_dur = max(1, duration // max(1, len(chunks_of_words)))
+                    sub_dur = max(0.35, dur_sec / max(1, len(chunks_of_words)))
                     for c_i, phrase in enumerate(chunks_of_words):
-                        s_t = fmt_srt_time(offset + c_i * sub_dur)
-                        e_t = fmt_srt_time(offset + (c_i + 1) * sub_dur)
-                        srt_entries.append(f"{idx}\n{s_t} --> {e_t}\n{phrase.upper()}\n")
-                        idx += 1
+                        s_t = round(offset_sec + c_i * sub_dur, 2)
+                        e_t = round(offset_sec + (c_i + 1) * sub_dur, 2)
+                        cues.append((s_t, e_t, phrase.upper()))
 
-    with open("subtitles.srt", "w", encoding="utf-8") as srt_file:
-        srt_file.write("\n".join(srt_entries))
+    # Safety fallback: agar WordBoundary kam aaye to pure audio duration par barabar subtitles banayein
+    if len(cues) < 3:
+        total_dur = get_audio_duration("voice.mp3")
+        clean_words = re.sub(r"\s+", " ", script_text).strip().split()
+        phrases = [" ".join(clean_words[i:i+4]) for i in range(0, len(clean_words), 4)]
+        if phrases:
+            step = total_dur / len(phrases)
+            cues = []
+            for idx, ph in enumerate(phrases):
+                cues.append((round(idx * step, 2), round((idx + 1) * step, 2), ph.upper()))
+
+    return cues
 
 def download_clips_from_payload():
     clip_files = []
@@ -73,28 +103,35 @@ def find_logo_file():
 def generate_ambient_music():
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "aevalsrc=0.04*sin(2*PI*220*t)+0.03*sin(2*PI*277.18*t)+0.03*sin(2*PI*329.63*t)+0.02*sin(2*PI*440*t):d=45",
-        "-af", "lowpass=f=650,volume=0.35",
+        "-i", "aevalsrc=0.04*sin(2*PI*220*t)+0.03*sin(2*PI*277.18*t)+0.03*sin(2*PI*329.63*t)+0.02*sin(2*PI*440*t):d=50",
+        "-af", "lowpass=f=600,volume=0.32",
         "bg_music.mp3"
     ], check=True)
 
 def escape_drawtext(txt):
-    return txt.replace("\\", "\\\\").replace(":", "\\:").replace("'", "").replace('"', "")
+    return (
+        txt.replace("\\", "")
+        .replace(":", " ")
+        .replace("'", "")
+        .replace('"', "")
+        .replace("%", "")
+        .strip()
+    )
 
-def build_final_video(clips):
+def build_final_video(clips, cues):
     norm_clips = []
     for i, c in enumerate(clips):
         out_norm = f"norm_{i}.mp4"
         subprocess.run([
             "ffmpeg", "-y", "-i", c, "-t", "6.5",
-            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.10:contrast=1.10,fps=30",
+            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.12:contrast=1.10,fps=30",
             "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", out_norm
         ], check=True)
         norm_clips.append(out_norm)
 
     if not norm_clips:
         subprocess.run([
-            "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=#0f172a:s=1080x1920:d=40",
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=#0f172a:s=1080x1920:d=45",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "bg_combined.mp4"
         ], check=True)
     else:
@@ -109,50 +146,68 @@ def build_final_video(clips):
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
     logo_file = find_logo_file()
 
-    wrapped_hook = "\n".join(textwrap.wrap(hook_headline, width=24)[:2])
-    safe_hook = escape_drawtext(wrapped_hook)
+    # Clean 2-Line Teal Hook Banner
+    hook_lines = textwrap.wrap(escape_drawtext(hook_headline), width=22)[:2]
+    hook_line_1 = hook_lines[0] if len(hook_lines) > 0 else "SMART TRAVEL HACKS"
+    hook_line_2 = hook_lines[1] if len(hook_lines) > 1 else ""
 
-    overlays_text = (
-        f"drawtext=fontfile={font_path}:text='{safe_hook}':fontcolor=white:fontsize=38:"
-        "box=1:boxcolor=#0d9488@0.90:boxborderw=18:x=(w-text_w)/2:y=210,"
-        f"drawtext=fontfile={font_path}:text='booknawdeals.com':fontcolor=white@0.95:fontsize=26:"
-        "box=1:boxcolor=black@0.72:boxborderw=12:x=(w-text_w)/2:y=h-140,"
-        f"drawtext=fontfile={font_path}:text='LINK IN BIO & PINNED COMMENT':fontcolor=yellow:fontsize=28:"
-        "box=1:boxcolor=black@0.80:boxborderw=12:x=(w-text_w)/2:y=h-230:enable='gte(t,22)'"
+    filters = []
+    filters.append(
+        f"drawtext=fontfile={font_path}:text='{hook_line_1}':fontcolor=white:fontsize=38:"
+        "box=1:boxcolor=#0d9488@0.92:boxborderw=16:x=(w-text_w)/2:y=220"
     )
+    if hook_line_2:
+        filters.append(
+            f"drawtext=fontfile={font_path}:text='{hook_line_2}':fontcolor=white:fontsize=38:"
+            "box=1:boxcolor=#0d9488@0.92:boxborderw=16:x=(w-text_w)/2:y=292"
+        )
+
+    # Clean Website Watermark & End CTA
+    filters.append(
+        f"drawtext=fontfile={font_path}:text='booknawdeals.com':fontcolor=white@0.95:fontsize=28:"
+        "box=1:boxcolor=black@0.75:boxborderw=12:x=(w-text_w)/2:y=h-140"
+    )
+    filters.append(
+        f"drawtext=fontfile={font_path}:text='LINK IN BIO & PINNED COMMENT':fontcolor=yellow:fontsize=28:"
+        "box=1:boxcolor=black@0.82:boxborderw=12:x=(w-text_w)/2:y=h-230:enable='gte(t,20)'"
+    )
+
+    # Center Small Yellow Subtitles
+    for (s_t, e_t, phrase) in cues[:90]:
+        safe_p = escape_drawtext(phrase)
+        if not safe_p:
+            continue
+        filters.append(
+            f"drawtext=fontfile={font_path}:text='{safe_p}':fontcolor=yellow:fontsize=34:"
+            f"box=1:boxcolor=black@0.74:boxborderw=13:x=(w-text_w)/2:y=(h-text_h)/2+40:enable='between(t,{s_t},{e_t})'"
+        )
+
+    vf_all = ",".join(filters)
 
     if logo_file:
         subprocess.run([
             "ffmpeg", "-y", "-i", "bg_combined.mp4", "-i", logo_file,
-            "-filter_complex", f"[1:v]scale=145:-1[wm];[0:v][wm]overlay=45:65,{overlays_text}[v1]",
-            "-map", "[v1]", "-c:v", "libx264", "-preset", "fast", "-crf", "20", "branded_bg.mp4"
+            "-filter_complex", f"[1:v]scale=140:-1[wm];[0:v][wm]overlay=45:65,{vf_all}[vout]",
+            "-map", "[vout]", "-c:v", "libx264", "-preset", "fast", "-crf", "21", "branded_bg.mp4"
         ], check=True)
     else:
         subprocess.run([
             "ffmpeg", "-y", "-i", "bg_combined.mp4",
-            "-vf", overlays_text,
-            "-c:v", "libx264", "-preset", "fast", "-crf", "20", "branded_bg.mp4"
+            "-vf", vf_all,
+            "-c:v", "libx264", "-preset", "fast", "-crf", "21", "branded_bg.mp4"
         ], check=True)
 
     generate_ambient_music()
     subprocess.run([
         "ffmpeg", "-y", "-i", "voice.mp3", "-i", "bg_music.mp3",
-        "-filter_complex", "[0:a]volume=1.15[v];[1:a]volume=0.22[m];[v][m]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+        "-filter_complex", "[0:a]volume=1.20[v];[1:a]volume=0.20[m];[v][m]amix=inputs=2:duration=first:dropout_transition=2[aout]",
         "-map", "[aout]", "-c:a", "aac", "-b:a", "128k", "final_audio.m4a"
     ], check=True)
 
-    subtitle_style = (
-        "subtitles=subtitles.srt:force_style='"
-        "FontName=DejaVu Sans,FontSize=11,Bold=1,PrimaryColour=&H0000FFFF,OutlineColour=&H00000000,"
-        "BackColour=&H88000000,BorderStyle=3,Outline=1,Shadow=0,Alignment=2,MarginV=490'"
-    )
-
     subprocess.run([
         "ffmpeg", "-y", "-i", "branded_bg.mp4", "-i", "final_audio.m4a",
-        "-vf", subtitle_style,
         "-map", "0:v:0", "-map", "1:a:0",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "22",
-        "-c:a", "copy", "-shortest",
+        "-c:v", "copy", "-c:a", "copy", "-shortest",
         "booknaw_short.mp4"
     ], check=True)
 
@@ -164,10 +219,10 @@ def build_final_video(clips):
         pf.write("#TravelTips #CheapFlights #FlightHacks #SmartTravel #BooknNawDeals #Shorts\n")
 
 async def main():
-    await generate_voiceover()
+    cues = await generate_voiceover_and_cues()
     clips = download_clips_from_payload()
-    build_final_video(clips)
-    print(f"Pro Video + Website Post Details Ready! Logo={find_logo_file()}, Clips={len(clips)}")
+    build_final_video(clips, cues)
+    print(f"Studio-Quality Video Ready! Logo={find_logo_file()}, Cues={len(cues)}, Clips={len(clips)}")
 
 if __name__ == "__main__":
     asyncio.run(main())
