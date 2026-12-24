@@ -39,9 +39,9 @@ async def generate_voiceover_and_cues():
     )
     communicate = edge_tts.Communicate(
         natural_text,
-        "en-US-AndrewMultilingualNeural",
-        rate="+0%",
-        pitch="-2Hz"
+        "en-US-AvaMultilingualNeural",
+        rate="+2%",
+        pitch="+0Hz"
     )
     cues = []
     with open("voice.mp3", "wb") as audio_file:
@@ -81,7 +81,7 @@ async def generate_voiceover_and_cues():
 
 def download_clips_from_payload():
     clip_files = []
-    for i, v_url in enumerate(video_urls[:4]):
+    for i, v_url in enumerate(video_urls[:5]):
         try:
             fname = f"clip_{i}.mp4"
             req = urllib.request.Request(
@@ -141,7 +141,7 @@ def build_final_video(clips, cues):
         ], check=True)
     else:
         with open("concat.txt", "w") as f:
-            for nc in norm_clips * 3:
+            for nc in norm_clips * 2:
                 f.write(f"file '{nc}'\n")
         subprocess.run([
             "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt",
@@ -151,7 +151,6 @@ def build_final_video(clips, cues):
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
     logo_file = find_logo_file()
 
-    # Clean 2-Line Hook Text WITHOUT background box (clear background + crisp outline/shadow)
     raw_words = hook_headline.split()
     clean_hook_words = []
     curr_len = 0
@@ -169,32 +168,30 @@ def build_final_video(clips, cues):
     filters = []
     filters.append(
         f"drawtext=fontfile={font_path}:text='{hook_line_1}':fontcolor=white:fontsize=40:"
-        "borderw=3:bordercolor=black@0.85:shadowcolor=black@0.9:shadowx=3:shadowy=3:x=(w-text_w)/2:y=230"
+        "borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=230"
     )
     if hook_line_2:
         filters.append(
-            f"drawtext=fontfile={font_path}:text='{hook_line_2}':fontcolor=#5eead4:fontsize=40:"
-            "borderw=3:bordercolor=black@0.85:shadowcolor=black@0.9:shadowx=3:shadowy=3:x=(w-text_w)/2:y=290"
+            f"drawtext=fontfile={font_path}:text='{hook_line_2}':fontcolor=cyan:fontsize=40:"
+            "borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=290"
         )
 
-    # Clear background website text & end CTA (words only)
     filters.append(
-        f"drawtext=fontfile={font_path}:text='booknawdeals.com':fontcolor=white@0.95:fontsize=28:"
-        "borderw=2:bordercolor=black@0.85:shadowcolor=black@0.9:shadowx=2:shadowy=2:x=(w-text_w)/2:y=h-140"
+        f"drawtext=fontfile={font_path}:text='booknawdeals.com':fontcolor=white:fontsize=28:"
+        "borderw=2:bordercolor=black:shadowcolor=black:shadowx=2:shadowy=2:x=(w-text_w)/2:y=h-140"
     )
     filters.append(
         f"drawtext=fontfile={font_path}:text='LINK IN BIO & PINNED COMMENT':fontcolor=yellow:fontsize=28:"
-        "borderw=2:bordercolor=black@0.90:shadowcolor=black@0.9:shadowx=2:shadowy=2:x=(w-text_w)/2:y=h-210:enable='gte(t,20)'"
+        "borderw=2:bordercolor=black:shadowcolor=black:shadowx=2:shadowy=2:x=(w-text_w)/2:y=h-210:enable='gte(t,20)'"
     )
 
-    # Clear background yellow subtitles in center (words only, no black box)
     for (s_t, e_t, phrase) in cues[:90]:
         safe_p = escape_drawtext(phrase)
         if not safe_p:
             continue
         filters.append(
             f"drawtext=fontfile={font_path}:text='{safe_p}':fontcolor=yellow:fontsize=36:"
-            f"borderw=3:bordercolor=black@0.90:shadowcolor=black@0.95:shadowx=3:shadowy=3:x=(w-text_w)/2:y=(h-text_h)/2+40:enable='between(t,{s_t},{e_t})'"
+            f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=(h-text_h)/2+40:enable='between(t,{s_t},{e_t})'"
         )
 
     vf_all = ",".join(filters)
@@ -237,7 +234,7 @@ async def main():
     cues = await generate_voiceover_and_cues()
     clips = download_clips_from_payload()
     build_final_video(clips, cues)
-    print(f"Clear-Background Pro Video Ready! Logo={find_logo_file()}, Cues={len(cues)}, Clips={len(clips)}")
+    print(f"R&D Female-Host Global Video Ready! Logo={find_logo_file()}, Cues={len(cues)}, Clips={len(clips)}")
 
 if __name__ == "__main__":
     asyncio.run(main())
