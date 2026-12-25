@@ -138,12 +138,12 @@ def build_final_video(clips, cues):
 
     if not norm_clips:
         subprocess.run([
-            "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=#0f172a:s=1080x1920:d=40",
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=#0f172a:s=1080x1920:d=45",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "bg_combined.mp4"
         ], check=True)
     else:
         with open("concat.txt", "w") as f:
-            for nc in norm_clips * 2:
+            for nc in norm_clips * 5:
                 f.write(f"file '{nc}'\n")
         subprocess.run([
             "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt",
@@ -168,7 +168,6 @@ def build_final_video(clips, cues):
     hook_line_2 = hook_lines[1] if len(hook_lines) > 1 else ""
 
     filters = []
-    # Main scene hook & captions (hidden during final 3.2s brand end-card)
     filters.append(
         f"drawtext=fontfile={font_path}:text='{hook_line_1}':fontcolor=white:fontsize=40:"
         f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=235:enable='lt(t,{main_content_end})'"
@@ -180,11 +179,10 @@ def build_final_video(clips, cues):
         )
 
     filters.append(
-        f"drawtext=fontfile={font_path}:text='www.booknawdeals.com':fontcolor=white:fontsize=28:"
+        f"drawtext=fontfile={font_path}:text='booknawdeals.com':fontcolor=white:fontsize=28:"
         f"borderw=2:bordercolor=black:shadowcolor=black:shadowx=2:shadowy=2:x=(w-text_w)/2:y=h-140:enable='lt(t,{main_content_end})'"
     )
 
-    # White + Yellow alternating emphasis subtitles in center
     for idx_c, (s_t, e_t, phrase) in enumerate(cues[:90]):
         if s_t >= main_content_end:
             break
@@ -198,7 +196,6 @@ def build_final_video(clips, cues):
             f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=(h-text_h)/2+30:enable='between(t,{s_t},{clamped_end})'"
         )
 
-    # Final 3.2s Official BooknNaw Deals Brand End-Screen
     filters.append(
         f"drawbox=x=0:y=0:w=iw:h=ih:color=#0b132b@0.94:t=fill:enable='gte(t,{main_content_end})'"
     )
@@ -215,14 +212,13 @@ def build_final_video(clips, cues):
         f"x=(w-text_w)/2:y=(h/2)+35:enable='gte(t,{main_content_end})'"
     )
     filters.append(
-        f"drawtext=fontfile={font_path}:text='www.booknawdeals.com':fontcolor=white:fontsize=42:"
+        f"drawtext=fontfile={font_path}:text='booknawdeals.com':fontcolor=white:fontsize=42:"
         f"x=(w-text_w)/2:y=(h/2)+135:enable='gte(t,{main_content_end})'"
     )
 
     vf_all = ",".join(filters)
 
     if logo_file:
-        # Remove white background from logo via colorkey & scale slightly larger (165px)
         subprocess.run([
             "ffmpeg", "-y", "-i", "bg_combined.mp4", "-i", logo_file,
             "-filter_complex", f"[1:v]scale=165:-1,format=rgba,colorkey=white:0.18:0.15[wm];[0:v][wm]overlay=45:60,{vf_all}[vout]",
