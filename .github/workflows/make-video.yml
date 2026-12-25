@@ -29,6 +29,7 @@ jobs:
         env:
           VIDEO_PAYLOAD: ${{ toJson(github.event.client_payload) }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python render_video.py
 
       - name: Upload Rendered Short Video Artifact
