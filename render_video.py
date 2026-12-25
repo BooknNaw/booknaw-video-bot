@@ -2,6 +2,8 @@ import os
 import re
 import math
 import json
+import wave
+import base64
 import asyncio
 import subprocess
 import urllib.request
@@ -9,13 +11,18 @@ import textwrap
 import edge_tts
 
 PAYLOAD_RAW = os.environ.get("VIDEO_PAYLOAD", "{}")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 data = json.loads(PAYLOAD_RAW)
 video_mode = data.get("mode", "story")
 raw_title = data.get("title", "Smart Travel Deals 2027").split("#")[0].strip()
 hook_headline = data.get("hook_headline", raw_title[:38]).upper()
 script_text = data.get("script", "Compare flights and explore global travel deals at BooknNaw Deals.")
-spoken_script = re.sub(r"booknnaw", "Book Now", script_text, flags=re.IGNORECASE)
-spoken_script = re.sub(r"booknawdeals\.com", "Book Now Deals dot com", spoken_script, flags=re.IGNORECASE)
+
+# Force clean pronunciation: always speak "Book Now Deals" clearly, never mangled URL spelling
+spoken_script = re.sub(r"booknnawdeals\.com", "Book Now Deals", script_text, flags=re.IGNORECASE)
+spoken_script = re.sub(r"booknawdeals\.com", "Book Now Deals", spoken_script, flags=re.IGNORECASE)
+spoken_script = re.sub(r"booknnaw", "Book Now", spoken_script, flags=re.IGNORECASE)
+
 video_urls = data.get("video_urls", [])
 blog_url = data.get("blog_url", "https://booknawdeals.com")
 
@@ -29,44 +36,92 @@ def get_media_duration(media_path):
     except Exception:
         return 0.0
 
+def try_gemini_studio_voice():
+    if not GEMINI_API_KEY:
+        print("GEMINI_API_KEY empty in env.")
+        return False
+    endpoint = (
+        "https://generativelanguage." + "googleapis.com"
+        + "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key="
+        + GEMINI_API_KEY
+    )
+    prompt_text = (
+        "Read this travel short script aloud in a lively, warm, enthusiastic female travel vlogger voice "
+        "(like a Google Vids host), with crisp energy and natural pauses:\n\n" + spoken_script
+    )
+    payload = {
+        "contents": [{"parts": [{"text": prompt_text}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": "Aoede"
+                    }
+                }
+            }
+        }
+    }
+    try:
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            res_json = json.loads(resp.read().decode("utf-8"))
+            parts = res_json["candidates"][0]["content"]["parts"]
+            for p in parts:
+                if "inlineData" in p and p["inlineData"].get("data"):
+                    raw_bytes = base64.b64decode(p["inlineData"]["data"])
+                    # Gemini TTS returns 24kHz 16-bit mono PCM; wrap into proper WAV then convert to MP3
+                    with wave.open("voice_gemini.wav", "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(24000)
+                        wf.writeframes(raw_bytes)
+                    subprocess.run([
+                        "ffmpeg", "-y", "-i", "voice_gemini.wav", "-ar", "44100", "-ac", "2", "-b:a", "128k", "voice.mp3"
+                    ], check=True)
+                    dur = get_media_duration("voice.mp3")
+                    if dur > 5.0:
+                        print(f"SUCCESS: Google AI Studio (Aoede) Studio Voice Generated! ({round(dur, 1)}s)")
+                        return True
+    except Exception as e:
+        print(f"Gemini Studio TTS note: {e}")
+    return False
+
 async def generate_voiceover_and_cues():
-    natural_text = (
-        spoken_script
-        .replace(". ", "... ")
-        .replace("—", "... ")
-        .replace("? ", "? ... ")
-    )
-    communicate = edge_tts.Communicate(
-        natural_text,
-        "en-US-AvaMultilingualNeural",
-        rate="+3%",
-        pitch="+0Hz"
-    )
+    used_gemini_tts = try_gemini_studio_voice()
     cues = []
-    with open("voice.mp3", "wb") as audio_file:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_file.write(chunk["data"])
-            elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
-                offset_sec = chunk.get("offset", 0) / 10000000.0
-                dur_sec = chunk.get("duration", 5000000) / 10000000.0
-                text = (
-                    chunk.get("text", "")
-                    .replace("Book Now", "BooknNaw")
-                    .replace("...", "")
-                    .strip()
-                )
-                if text:
-                    words = text.split()
-                    chunks_of_words = [" ".join(words[i:i+4]) for i in range(0, len(words), 4)]
-                    sub_dur = max(0.40, dur_sec / max(1, len(chunks_of_words)))
-                    for c_i, phrase in enumerate(chunks_of_words):
-                        s_t = round(offset_sec + c_i * sub_dur, 2)
-                        e_t = round(offset_sec + (c_i + 1) * sub_dur, 2)
-                        cues.append((s_t, e_t, phrase.upper()))
+
+    if not used_gemini_tts:
+        natural_text = spoken_script.replace(". ", "! ").replace(" — ", ", ")
+        communicate = edge_tts.Communicate(
+            natural_text,
+            "en-US-EmmaMultilingualNeural",
+            rate="+8%",
+            pitch="+2Hz"
+        )
+        with open("voice.mp3", "wb") as audio_file:
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    audio_file.write(chunk["data"])
+                elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
+                    offset_sec = chunk.get("offset", 0) / 10000000.0
+                    dur_sec = chunk.get("duration", 5000000) / 10000000.0
+                    text = chunk.get("text", "").replace("Book Now", "BooknNaw").strip()
+                    if text:
+                        words = text.split()
+                        chunks_of_words = [" ".join(words[i:i+4]) for i in range(0, len(words), 4)]
+                        sub_dur = max(0.35, dur_sec / max(1, len(chunks_of_words)))
+                        for c_i, phrase in enumerate(chunks_of_words):
+                            s_t = round(offset_sec + c_i * sub_dur, 2)
+                            e_t = round(offset_sec + (c_i + 1) * sub_dur, 2)
+                            cues.append((s_t, e_t, phrase.upper()))
 
     if len(cues) < 3:
-        total_dur = get_media_duration("voice.mp3") or 38.0
+        total_dur = get_media_duration("voice.mp3") or 36.0
         clean_words = re.sub(r"\s+", " ", script_text).strip().split()
         phrases = [" ".join(clean_words[i:i+4]) for i in range(0, len(clean_words), 4)]
         if phrases:
@@ -122,8 +177,7 @@ def escape_drawtext(txt):
     )
 
 def build_final_video(clips, cues):
-    # Cap at 59s so it always qualifies for YouTube Shorts, Instagram Reels & Facebook Reels
-    raw_audio_dur = get_media_duration("voice.mp3") or 38.0
+    raw_audio_dur = get_media_duration("voice.mp3") or 36.0
     target_total_dur = min(59.0, raw_audio_dur)
     main_content_end = max(14.0, target_total_dur - 1.5)
 
@@ -131,10 +185,10 @@ def build_final_video(clips, cues):
     for i, c in enumerate(clips):
         out_norm = f"norm_{i}.mp4"
         subprocess.run([
-            "ffmpeg", "-y", "-i", c, "-t", "6.0",
+            "ffmpeg", "-y", "-i", c, "-t", "4.2",
             "-vf", "scale=1160:2060:force_original_aspect_ratio=increase,crop=1160:2060,"
-                   "zoompan=z='min(zoom+0.001,1.12)':d=180:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
-                   "eq=brightness=-0.08:contrast=1.12:saturation=1.15",
+                   "zoompan=z='min(zoom+0.0014,1.14)':d=126:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
+                   "eq=brightness=-0.08:contrast=1.12:saturation=1.16",
             "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", out_norm
         ], check=True)
         norm_clips.append(out_norm)
@@ -146,13 +200,13 @@ def build_final_video(clips, cues):
             "[0:v]scale=1080:956:force_original_aspect_ratio=increase,crop=1080:956[top];"
             "[1:v]scale=1080:956:force_original_aspect_ratio=increase,crop=1080:956[bot];"
             "[top][bot]vstack=inputs=2,pad=1080:1920:0:4:color=white[vsplit]",
-            "-map", "[vsplit]", "-t", "6.0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "split_scene.mp4"
+            "-map", "[vsplit]", "-t", "4.2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "split_scene.mp4"
         ], check=True)
         story_sequence = [norm_clips[0], "split_scene.mp4"] + norm_clips[2:]
     else:
         story_sequence = norm_clips
 
-    needed_scenes = max(6, int(math.ceil((target_total_dur + 3.0) / 5.4)))
+    needed_scenes = max(8, int(math.ceil((target_total_dur + 3.0) / 3.6)))
 
     if not story_sequence:
         subprocess.run([
@@ -171,12 +225,12 @@ def build_final_video(clips, cues):
             inputs.extend(["-i", lc])
         filter_xfade = ""
         prev_label = "[0:v]"
-        offset = 5.4
+        offset = 3.6
         for idx_x in range(1, len(looped)):
             out_label = f"[v{idx_x}]" if idx_x < len(looped) - 1 else "[vout_bg]"
-            filter_xfade += f"{prev_label}[{idx_x}:v]xfade=transition=slideleft:duration=0.6:offset={round(offset, 2)}{out_label};"
+            filter_xfade += f"{prev_label}[{idx_x}:v]xfade=transition=slideleft:duration=0.5:offset={round(offset, 2)}{out_label};"
             prev_label = out_label
-            offset += 5.4
+            offset += 3.6
         subprocess.run(
             ["ffmpeg", "-y"] + inputs + ["-filter_complex", filter_xfade.rstrip(";"), "-map", "[vout_bg]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "bg_combined.mp4"],
             check=True
@@ -231,7 +285,6 @@ def build_final_video(clips, cues):
             f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=(h-text_h)/2+30:enable='between(t,{s_t},{clamped_end})'"
         )
 
-    # Final Official BooknNaw Deals Brand End-Screen
     filters.append(
         f"drawbox=x=0:y=0:w=iw:h=ih:color=#0b132b@0.95:t=fill:enable='gte(t,{main_content_end})'"
     )
@@ -293,7 +346,7 @@ async def main():
     cues = await generate_voiceover_and_cues()
     clips = download_clips_from_payload()
     build_final_video(clips, cues)
-    print(f"Autonomous 30s-59s Video Ready! Duration={round(get_media_duration('booknaw_short.mp4'), 1)}s, Clips={len(clips)}")
+    print(f"Google AI Studio Voice + Split-Screen Video Ready! Duration={round(get_media_duration('booknaw_short.mp4'), 1)}s, Clips={len(clips)}")
 
 if __name__ == "__main__":
     asyncio.run(main())
