@@ -1,9 +1,12 @@
-name: Auto Render Travel Short Video
+name: Auto Render & Publish Travel Short Video
 
 on:
   repository_dispatch:
     types: [render_short_video]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-video:
@@ -22,7 +25,7 @@ jobs:
           sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu
           pip install edge-tts
 
-      - name: Render No-Watermark HD Video
+      - name: Render Cinematic Short Video
         env:
           VIDEO_PAYLOAD: ${{ toJson(github.event.client_payload) }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
@@ -32,5 +35,38 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: booknaw-short-video
-          path: booknaw_short.mp4
+          path: |
+            booknaw_short.mp4
+            post_details.txt
           retention-days: 7
+
+      - name: Publish Public MP4 to GitHub Release & Trigger Make.com
+        if: env.MAKE_VIDEO_WEBHOOK != ''
+        env:
+          MAKE_VIDEO_WEBHOOK: ${{ secrets.MAKE_VIDEO_WEBHOOK }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VIDEO_TITLE: ${{ github.event.client_payload.title }}
+          VIDEO_SCRIPT: ${{ github.event.client_payload.script }}
+          BLOG_URL: ${{ github.event.client_payload.blog_url }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          gh release delete latest-short --yes || true
+          gh release create latest-short booknaw_short.mp4 --title "Latest BooknNaw Short" --notes "Automated Daily Short"
+          sleep 5
+          python -c '
+          import os, json, urllib.request
+          mp4_url = "https://github." + "com/" + os.environ["REPO_NAME"] + "/releases/download/latest-short/booknaw_short.mp4"
+          payload = {
+            "video_url": mp4_url,
+            "title": os.environ.get("VIDEO_TITLE", "Smart Travel Deals 2027 #Shorts"),
+            "caption": os.environ.get("VIDEO_SCRIPT", "") + "\n\nRead Full Guide & Compare Flights: " + os.environ.get("BLOG_URL", "https://booknawdeals.com") + "\n\n#TravelStory #CheapFlights #SmartTravel #BooknNawDeals #Shorts",
+            "blog_url": os.environ.get("BLOG_URL", "https://booknawdeals.com")
+          }
+          req = urllib.request.Request(
+            os.environ["MAKE_VIDEO_WEBHOOK"],
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}
+          )
+          urllib.request.urlopen(req, timeout=20)
+          print("Sent MP4 URL to Make.com Webhook:", mp4_url)
+          '
