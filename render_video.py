@@ -9,38 +9,36 @@ import edge_tts
 
 PAYLOAD_RAW = os.environ.get("VIDEO_PAYLOAD", "{}")
 data = json.loads(PAYLOAD_RAW)
-raw_title = data.get("title", "Smart Travel Deals 2027").split("#")[0].strip()
-hook_headline = data.get("hook_headline", raw_title[:42]).upper()
+raw_title = data.get("title", "Smart Travel Stories 2027").split("#")[0].strip()
+hook_headline = data.get("hook_headline", raw_title[:38]).upper()
 script_text = data.get("script", "Compare flights and explore global travel deals at booknawdeals.com!")
 spoken_script = re.sub(r"booknnaw", "Book Now", script_text, flags=re.IGNORECASE)
 spoken_script = re.sub(r"booknawdeals\.com", "Book Now Deals dot com", spoken_script, flags=re.IGNORECASE)
 video_urls = data.get("video_urls", [])
 blog_url = data.get("blog_url", "https://booknawdeals.com")
 
-def get_audio_duration(audio_path):
+def get_media_duration(media_path):
     try:
         res = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", audio_path],
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", media_path],
             capture_output=True, text=True, check=True
         )
         return float(res.stdout.strip())
     except Exception:
-        return 28.0
+        return 0.0
 
 async def generate_voiceover_and_cues():
     natural_text = (
         spoken_script
         .replace(". ", "... ")
-        .replace("! ", "! ... ")
-        .replace("Rule one:", "Rule one — ")
-        .replace("Rule two:", "Rule two — ")
-        .replace("Finally,", "And finally — ")
+        .replace("—", "... ")
+        .replace("? ", "? ... ")
     )
     communicate = edge_tts.Communicate(
         natural_text,
         "en-US-AvaMultilingualNeural",
-        rate="+5%",
-        pitch="+0Hz"
+        rate="+0%",
+        pitch="-1Hz"
     )
     cues = []
     with open("voice.mp3", "wb") as audio_file:
@@ -54,7 +52,6 @@ async def generate_voiceover_and_cues():
                     chunk.get("text", "")
                     .replace("Book Now", "BooknNaw")
                     .replace("...", ".")
-                    .replace("—", "")
                     .strip()
                 )
                 if text:
@@ -67,7 +64,7 @@ async def generate_voiceover_and_cues():
                         cues.append((s_t, e_t, phrase.upper()))
 
     if len(cues) < 3:
-        total_dur = get_audio_duration("voice.mp3")
+        total_dur = get_media_duration("voice.mp3") or 26.0
         clean_words = re.sub(r"\s+", " ", script_text).strip().split()
         phrases = [" ".join(clean_words[i:i+4]) for i in range(0, len(clean_words), 4)]
         if phrases:
@@ -92,7 +89,8 @@ def download_clips_from_payload():
             )
             with urllib.request.urlopen(req, timeout=25) as resp, open(fname, "wb") as out_f:
                 out_f.write(resp.read())
-            if os.path.exists(fname) and os.path.getsize(fname) > 40000:
+            # Reject small or invalid clips (< 150KB or < 4 seconds) so blue placeholder never appears
+            if os.path.exists(fname) and os.path.getsize(fname) > 150000 and get_media_duration(fname) >= 4.0:
                 clip_files.append(fname)
         except Exception as e:
             print(f"Download note {i}: {e}")
@@ -107,8 +105,8 @@ def find_logo_file():
 def generate_ambient_music():
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi",
-        "-i", "aevalsrc=0.04*sin(2*PI*220*t)+0.03*sin(2*PI*277.18*t)+0.03*sin(2*PI*329.63*t)+0.02*sin(2*PI*440*t):d=45",
-        "-af", "lowpass=f=600,volume=0.30",
+        "-i", "aevalsrc=0.04*sin(2*PI*196*t)+0.03*sin(2*PI*246.94*t)+0.03*sin(2*PI*293.66*t)+0.02*sin(2*PI*392*t):d=45",
+        "-af", "lowpass=f=550,volume=0.34",
         "bg_music.mp3"
     ], check=True)
 
@@ -123,32 +121,50 @@ def escape_drawtext(txt):
     )
 
 def build_final_video(clips, cues):
-    total_audio_dur = get_audio_duration("voice.mp3")
-    main_content_end = max(18.0, total_audio_dur - 3.2)
+    total_audio_dur = get_media_duration("voice.mp3") or 26.0
+    main_content_end = max(16.0, total_audio_dur - 3.2)
 
     norm_clips = []
     for i, c in enumerate(clips):
         out_norm = f"norm_{i}.mp4"
+        # Cinematic slow zoom + film contrast grading
         subprocess.run([
             "ffmpeg", "-y", "-i", c, "-t", "6.5",
-            "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,eq=brightness=-0.10:contrast=1.10,fps=30",
+            "-vf", "scale=1160:2060:force_original_aspect_ratio=increase,crop=1160:2060,"
+                   "zoompan=z='min(zoom+0.0008,1.12)':d=195:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
+                   "eq=brightness=-0.08:contrast=1.12:saturation=1.15",
             "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", out_norm
         ], check=True)
         norm_clips.append(out_norm)
 
     if not norm_clips:
         subprocess.run([
-            "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=#0f172a:s=1080x1920:d=45",
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=#0b132b:s=1080x1920:d=40",
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "bg_combined.mp4"
         ], check=True)
-    else:
+    elif len(norm_clips) == 1:
         with open("concat.txt", "w") as f:
-            for nc in norm_clips * 5:
-                f.write(f"file '{nc}'\n")
-        subprocess.run([
-            "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt",
-            "-c", "copy", "bg_combined.mp4"
-        ], check=True)
+            for _ in range(6):
+                f.write(f"file '{norm_clips[0]}'\n")
+        subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", "bg_combined.mp4"], check=True)
+    else:
+        # Smooth cinematic crossfade transitions between story scenes
+        looped = (norm_clips * 3)[:6]
+        inputs = []
+        for lc in looped:
+            inputs.extend(["-i", lc])
+        filter_xfade = ""
+        prev_label = "[0:v]"
+        offset = 5.8
+        for idx_x in range(1, len(looped)):
+            out_label = f"[v{idx_x}]" if idx_x < len(looped) - 1 else "[vout_bg]"
+            filter_xfade += f"{prev_label}[{idx_x}:v]xfade=transition=fade:duration=0.7:offset={round(offset, 2)}{out_label};"
+            prev_label = out_label
+            offset += 5.8
+        subprocess.run(
+            ["ffmpeg", "-y"] + inputs + ["-filter_complex", filter_xfade.rstrip(";"), "-map", "[vout_bg]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "bg_combined.mp4"],
+            check=True
+        )
 
     font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
     logo_file = find_logo_file()
@@ -157,25 +173,25 @@ def build_final_video(clips, cues):
     clean_hook_words = []
     curr_len = 0
     for w in raw_words:
-        if curr_len + len(w) + 1 <= 40:
+        if curr_len + len(w) + 1 <= 38:
             clean_hook_words.append(w)
             curr_len += len(w) + 1
         else:
             break
-    safe_hook_str = escape_drawtext(" ".join(clean_hook_words) if clean_hook_words else hook_headline[:38])
+    safe_hook_str = escape_drawtext(" ".join(clean_hook_words) if clean_hook_words else hook_headline[:36])
     hook_lines = textwrap.wrap(safe_hook_str, width=22)[:2]
-    hook_line_1 = hook_lines[0] if len(hook_lines) > 0 else "SMART TRAVEL TIPS"
+    hook_line_1 = hook_lines[0] if len(hook_lines) > 0 else "SMART TRAVEL STORY"
     hook_line_2 = hook_lines[1] if len(hook_lines) > 1 else ""
 
     filters = []
     filters.append(
-        f"drawtext=fontfile={font_path}:text='{hook_line_1}':fontcolor=white:fontsize=40:"
+        f"drawtext=fontfile={font_path}:text='{hook_line_1}':fontcolor=white:fontsize=38:"
         f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=235:enable='lt(t,{main_content_end})'"
     )
     if hook_line_2:
         filters.append(
-            f"drawtext=fontfile={font_path}:text='{hook_line_2}':fontcolor=yellow:fontsize=40:"
-            f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=295:enable='lt(t,{main_content_end})'"
+            f"drawtext=fontfile={font_path}:text='{hook_line_2}':fontcolor=yellow:fontsize=38:"
+            f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=292:enable='lt(t,{main_content_end})'"
         )
 
     filters.append(
@@ -183,19 +199,20 @@ def build_final_video(clips, cues):
         f"borderw=2:bordercolor=black:shadowcolor=black:shadowx=2:shadowy=2:x=(w-text_w)/2:y=h-140:enable='lt(t,{main_content_end})'"
     )
 
-    for idx_c, (s_t, e_t, phrase) in enumerate(cues[:90]):
+    for (s_t, e_t, phrase) in cues[:90]:
         if s_t >= main_content_end:
             break
         safe_p = escape_drawtext(phrase)
         if not safe_p:
             continue
         clamped_end = min(e_t, main_content_end)
-        txt_color = "yellow" if any(k in safe_p for k in ("RULE", "SAVE", "FIRST", "SECOND", "FINALLY", "BOOKNNAW", "2027")) else "white"
+        txt_color = "yellow" if any(k in safe_p for k in ("SAVE", "2027", "SECRET", "SMART", "BOOKNNAW", "PASS")) else "white"
         filters.append(
             f"drawtext=fontfile={font_path}:text='{safe_p}':fontcolor={txt_color}:fontsize=40:"
             f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=(h-text_h)/2+30:enable='between(t,{s_t},{clamped_end})'"
         )
 
+    # Final 3.2s Official BooknNaw Deals Brand End-Screen
     filters.append(
         f"drawbox=x=0:y=0:w=iw:h=ih:color=#0b132b@0.94:t=fill:enable='gte(t,{main_content_end})'"
     )
@@ -234,7 +251,7 @@ def build_final_video(clips, cues):
     generate_ambient_music()
     subprocess.run([
         "ffmpeg", "-y", "-i", "voice.mp3", "-i", "bg_music.mp3",
-        "-filter_complex", "[0:a]volume=1.20[v];[1:a]volume=0.20[m];[v][m]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+        "-filter_complex", "[0:a]volume=1.20[v];[1:a]volume=0.22[m];[v][m]amix=inputs=2:duration=first:dropout_transition=2[aout]",
         "-map", "[aout]", "-c:a", "aac", "-b:a", "128k", "final_audio.m4a"
     ], check=True)
 
@@ -250,13 +267,13 @@ def build_final_video(clips, cues):
         pf.write(f"DESCRIPTION / CAPTION:\n{script_text}\n\n")
         pf.write(f"Read the Complete Travel Guide & Compare Deals:\n{blog_url}\n\n")
         pf.write("Compare Flights & Explore Travel Deals Worldwide: https://booknawdeals.com")
-        pf.write("#TravelTips #CheapFlights #FlightHacks #SmartTravel #BooknNawDeals #Shorts\n")
+        pf.write("#TravelStory #CheapFlights #FlightHacks #SmartTravel #BooknNawDeals #Shorts\n")
 
 async def main():
     cues = await generate_voiceover_and_cues()
     clips = download_clips_from_payload()
     build_final_video(clips, cues)
-    print(f"Trustworthy Branded Video Ready! Logo={find_logo_file()}, Cues={len(cues)}, Clips={len(clips)}")
+    print(f"Cinematic Story Video Ready! Logo={find_logo_file()}, Cues={len(cues)}, ValidClips={len(clips)}")
 
 if __name__ == "__main__":
     asyncio.run(main())
