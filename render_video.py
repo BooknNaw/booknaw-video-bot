@@ -51,7 +51,7 @@ async def generate_voiceover_and_cues():
                 text = (
                     chunk.get("text", "")
                     .replace("Book Now", "BooknNaw")
-                    .replace("...", ".")
+                    .replace("...", "")
                     .strip()
                 )
                 if text:
@@ -110,18 +110,18 @@ def generate_ambient_music():
     ], check=True)
 
 def escape_drawtext(txt):
+    cleaned = re.sub(r"[.,!?;:\"']", "", txt)
     return (
-        txt.replace("\\", "")
+        cleaned.replace("\\", "")
         .replace(":", " ")
-        .replace("'", "")
-        .replace('"', "")
         .replace("%", "%%")
         .strip()
     )
 
 def build_final_video(clips, cues):
     total_audio_dur = get_media_duration("voice.mp3") or 26.0
-    main_content_end = max(16.0, total_audio_dur - 2.6)
+    # End-card appears right at the final 1.4s so final spoken sentence finishes cleanly
+    main_content_end = max(16.0, total_audio_dur - 1.4)
 
     norm_clips = []
     for i, c in enumerate(clips):
@@ -130,7 +130,7 @@ def build_final_video(clips, cues):
             "ffmpeg", "-y", "-i", c, "-t", "6.5",
             "-vf", "scale=1160:2060:force_original_aspect_ratio=increase,crop=1160:2060,"
                    "zoompan=z='min(zoom+0.0008,1.12)':d=195:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
-                   "eq=brightness=-0.08:contrast=1.12:saturation=1.15",
+                   "eq=brightness=-0.10:contrast=1.14:saturation=1.15",
             "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", out_norm
         ], check=True)
         norm_clips.append(out_norm)
@@ -181,14 +181,18 @@ def build_final_video(clips, cues):
     hook_line_2 = hook_lines[1] if len(hook_lines) > 1 else ""
 
     filters = []
+    # Subtle top & bottom shadow band for crystal-clear readability over bright backgrounds
     filters.append(
-        f"drawtext=fontfile={font_path}:text='{hook_line_1}':fontcolor=white:fontsize=38:"
-        f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=235:enable='lt(t,{main_content_end})'"
+        f"drawbox=x=0:y=0:w=iw:h=380:color=black@0.32:t=fill:enable='lt(t,{main_content_end})'"
+    )
+    filters.append(
+        f"drawtext=fontfile={font_path}:text='{hook_line_1}':fontcolor=white:fontsize=40:"
+        f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=220:enable='lt(t,{main_content_end})'"
     )
     if hook_line_2:
         filters.append(
-            f"drawtext=fontfile={font_path}:text='{hook_line_2}':fontcolor=yellow:fontsize=38:"
-            f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=292:enable='lt(t,{main_content_end})'"
+            f"drawtext=fontfile={font_path}:text='{hook_line_2}':fontcolor=yellow:fontsize=40:"
+            f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=282:enable='lt(t,{main_content_end})'"
         )
 
     filters.append(
@@ -205,12 +209,13 @@ def build_final_video(clips, cues):
         clamped_end = min(e_t, main_content_end)
         txt_color = "yellow" if any(k in safe_p for k in ("SAVE", "2027", "SECRET", "SMART", "BOOKNNAW", "PASS")) else "white"
         filters.append(
-            f"drawtext=fontfile={font_path}:text='{safe_p}':fontcolor={txt_color}:fontsize=40:"
+            f"drawtext=fontfile={font_path}:text='{safe_p}':fontcolor={txt_color}:fontsize=42:"
             f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=(h-text_h)/2+30:enable='between(t,{s_t},{clamped_end})'"
         )
 
+    # Final Official BooknNaw Deals Brand End-Screen
     filters.append(
-        f"drawbox=x=0:y=0:w=iw:h=ih:color=#0b132b@0.94:t=fill:enable='gte(t,{main_content_end})'"
+        f"drawbox=x=0:y=0:w=iw:h=ih:color=#0b132b@0.95:t=fill:enable='gte(t,{main_content_end})'"
     )
     filters.append(
         f"drawtext=fontfile={font_path}:text='BOOKNNAW DEALS':fontcolor=white:fontsize=54:"
@@ -269,7 +274,7 @@ async def main():
     cues = await generate_voiceover_and_cues()
     clips = download_clips_from_payload()
     build_final_video(clips, cues)
-    print(f"Cinematic Story Video Ready! Logo={find_logo_file()}, Cues={len(cues)}, ValidClips={len(clips)}")
+    print(f"Perfected Cinematic Story Video Ready! Logo={find_logo_file()}, Cues={len(cues)}, ValidClips={len(clips)}")
 
 if __name__ == "__main__":
     asyncio.run(main())
