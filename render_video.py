@@ -89,7 +89,6 @@ def download_clips_from_payload():
             )
             with urllib.request.urlopen(req, timeout=25) as resp, open(fname, "wb") as out_f:
                 out_f.write(resp.read())
-            # Reject small or invalid clips (< 150KB or < 4 seconds) so blue placeholder never appears
             if os.path.exists(fname) and os.path.getsize(fname) > 150000 and get_media_duration(fname) >= 4.0:
                 clip_files.append(fname)
         except Exception as e:
@@ -122,12 +121,11 @@ def escape_drawtext(txt):
 
 def build_final_video(clips, cues):
     total_audio_dur = get_media_duration("voice.mp3") or 26.0
-    main_content_end = max(16.0, total_audio_dur - 3.2)
+    main_content_end = max(16.0, total_audio_dur - 2.6)
 
     norm_clips = []
     for i, c in enumerate(clips):
         out_norm = f"norm_{i}.mp4"
-        # Cinematic slow zoom + film contrast grading
         subprocess.run([
             "ffmpeg", "-y", "-i", c, "-t", "6.5",
             "-vf", "scale=1160:2060:force_original_aspect_ratio=increase,crop=1160:2060,"
@@ -148,7 +146,6 @@ def build_final_video(clips, cues):
                 f.write(f"file '{norm_clips[0]}'\n")
         subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "concat.txt", "-c", "copy", "bg_combined.mp4"], check=True)
     else:
-        # Smooth cinematic crossfade transitions between story scenes
         looped = (norm_clips * 3)[:6]
         inputs = []
         for lc in looped:
@@ -212,7 +209,6 @@ def build_final_video(clips, cues):
             f"borderw=3:bordercolor=black:shadowcolor=black:shadowx=3:shadowy=3:x=(w-text_w)/2:y=(h-text_h)/2+30:enable='between(t,{s_t},{clamped_end})'"
         )
 
-    # Final 3.2s Official BooknNaw Deals Brand End-Screen
     filters.append(
         f"drawbox=x=0:y=0:w=iw:h=ih:color=#0b132b@0.94:t=fill:enable='gte(t,{main_content_end})'"
     )
